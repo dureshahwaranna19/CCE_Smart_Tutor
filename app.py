@@ -279,12 +279,10 @@ and future revision.
                     "in Streamlit Secrets."
                 )
 
-            except Exception as e:
-                st.error(
-                    "Unable to generate notes. "
-                    "Check your API configuration and model availability."
-                )
-                st.caption(f"Technical error: {str(e)}")
+           except Exception as e:
+    st.error("Groq API Error")
+    st.write("Error type:", type(e).__name__)
+    st.code(str(e))
 
     if "generated_notes" in st.session_state:
 
