@@ -1,11 +1,13 @@
 
 import streamlit as st
 import json
+from datetime import time
 from groq import Groq
 
-# -----------------------------------
-# PAGE CONFIGURATION
-# -----------------------------------
+# ==========================================
+# 1. PAGE CONFIGURATION
+# ==========================================
+
 st.set_page_config(
     page_title="CCE Smart Tutor",
     page_icon="📚",
@@ -15,51 +17,103 @@ st.set_page_config(
 st.title("📚 CCE 2026 — Smart Tutor")
 st.caption("Your personal study planner and AI notes assistant")
 
-# -----------------------------------
-# FIXED COMMITMENTS
-# -----------------------------------
-st.sidebar.title("My Daily Commitments")
+
+# ==========================================
+# 2. SIDEBAR: GROQ API CONFIGURATION
+# ==========================================
+
+st.sidebar.title("⚙️ AI Configuration")
+
+groq_api_key = st.sidebar.text_input(
+    "Enter Groq API Key",
+    type="password",
+    placeholder="gsk_...",
+    help="Enter your personal Groq API key."
+)
+
+groq_model = st.sidebar.text_input(
+    "Groq Model ID",
+    placeholder="Enter exact model ID"
+)
+
+st.sidebar.caption(
+    "API key is kept in the active session, "
+    "not saved in your source code."
+)
+
+st.sidebar.divider()
+
+
+# ==========================================
+# 3. FIXED DAILY COMMITMENTS
+# ==========================================
+
+st.sidebar.title("📅 My Daily Commitments")
+
 st.sidebar.write("💼 Job: 6:30 AM – 6:00 PM")
 st.sidebar.write("🤖 AI Course:")
 st.sidebar.write("- Tuesday–Saturday: 8–9 PM")
 st.sidebar.write("- Sunday–Monday: 8–10 PM")
 st.sidebar.write("🌙 Sleep: 10:30 PM")
 
-# -----------------------------------
-# SESSION DATA
-# -----------------------------------
+
+# ==========================================
+# 4. SESSION DATA
+# ==========================================
+
 if "plan" not in st.session_state:
     st.session_state.plan = []
 
-# -----------------------------------
-# NAVIGATION
-# -----------------------------------
+if "generated_notes" not in st.session_state:
+    st.session_state.generated_notes = ""
+
+
+# ==========================================
+# 5. NAVIGATION
+# ==========================================
+
 page = st.sidebar.radio(
     "Navigation",
-    ["Study Planner", "AI Notes Generator"]
+    [
+        "Study Planner",
+        "AI Notes Generator"
+    ]
 )
 
-# ===================================
+
+# ==========================================
 # MODULE 1: STUDY PLANNER
-# ===================================
+# ==========================================
+
 if page == "Study Planner":
 
     st.header("📅 Weekly Study Planner")
+
     st.write(
         "Add your CCE subjects and topics. "
         "Keep your tasks realistic around your job and AI course."
     )
 
     days = [
-        "Tuesday", "Wednesday", "Thursday",
-        "Friday", "Saturday", "Sunday", "Monday"
+        "Tuesday",
+        "Wednesday",
+        "Thursday",
+        "Friday",
+        "Saturday",
+        "Sunday",
+        "Monday"
     ]
+
+    # ADD STUDY TASK
 
     with st.form("add_task_form"):
 
-        st.subheader("Add a study task")
+        st.subheader("Add a Study Task")
 
-        day = st.selectbox("Day", days)
+        day = st.selectbox(
+            "Day",
+            days
+        )
 
         subject = st.text_input(
             "Subject",
@@ -72,22 +126,24 @@ if page == "Study Planner":
         )
 
         study_time = st.time_input(
-            "Starting time",
-            value=__import__("datetime").time(19, 0)
+            "Starting Time",
+            value=time(19, 0)
         )
 
         duration = st.selectbox(
-            "Study duration",
+            "Study Duration",
             [15, 30, 45, 60, 90, 120],
             format_func=lambda x: f"{x} minutes"
         )
 
         submitted = st.form_submit_button(
-            "Add to timetable"
+            "Add to Timetable"
         )
 
         if submitted:
+
             if subject.strip() and topic.strip():
+
                 st.session_state.plan.append({
                     "day": day,
                     "subject": subject.strip(),
@@ -96,23 +152,34 @@ if page == "Study Planner":
                     "duration": duration,
                     "completed": False
                 })
-                st.success("Task added successfully!")
+
+                st.success("Study task added successfully!")
+
             else:
-                st.warning("Please enter both subject and topic.")
+
+                st.warning(
+                    "Please enter both subject and topic."
+                )
 
     st.divider()
+
+    # DISPLAY STUDY SCHEDULE
+
     st.subheader("Your Study Schedule")
 
     if st.session_state.plan:
 
         selected_day = st.selectbox(
-            "View schedule for",
+            "View Schedule",
             ["All Days"] + days
         )
 
         for i, task in enumerate(st.session_state.plan):
 
-            if selected_day != "All Days" and task["day"] != selected_day:
+            if (
+                selected_day != "All Days"
+                and task["day"] != selected_day
+            ):
                 continue
 
             with st.container(border=True):
@@ -120,9 +187,14 @@ if page == "Study Planner":
                 st.write(
                     f"**{task['day']} | {task['time']}**"
                 )
+
                 st.write(f"**{task['subject']}**")
+
                 st.write(task["topic"])
-                st.caption(f"Duration: {task['duration']} minutes")
+
+                st.caption(
+                    f"Duration: {task['duration']} minutes"
+                )
 
                 task["completed"] = st.checkbox(
                     "Completed",
@@ -130,14 +202,26 @@ if page == "Study Planner":
                     key=f"task_{i}"
                 )
 
+        # PROGRESS TRACKING
+
         completed = sum(
             1 for task in st.session_state.plan
             if task["completed"]
         )
+
         total = len(st.session_state.plan)
 
+        st.divider()
+
+        st.subheader("Study Progress")
+
         st.progress(completed / total)
-        st.write(f"Completed: {completed}/{total} tasks")
+
+        st.write(
+            f"Completed: {completed}/{total} tasks"
+        )
+
+        # DOWNLOAD STUDY PLAN
 
         plan_json = json.dumps(
             st.session_state.plan,
@@ -145,22 +229,32 @@ if page == "Study Planner":
         )
 
         st.download_button(
-            "Download my study plan",
+            "⬇️ Download Study Plan",
             data=plan_json,
             file_name="cce_study_plan.json",
             mime="application/json"
         )
 
-        if st.button("Clear all study tasks"):
+        # CLEAR PLAN
+
+        if st.button("Clear All Study Tasks"):
+
             st.session_state.plan = []
+
             st.rerun()
 
     else:
-        st.info("Your timetable is empty. Add your first study task above.")
 
-# ===================================
+        st.info(
+            "Your timetable is empty. "
+            "Add your first study task above."
+        )
+
+
+# ==========================================
 # MODULE 2: AI NOTES GENERATOR
-# ===================================
+# ==========================================
+
 elif page == "AI Notes Generator":
 
     st.header("📝 AI Notes Generator")
@@ -170,18 +264,24 @@ elif page == "AI Notes Generator":
         "CCE-oriented notes from your syllabus."
     )
 
+    # SUBJECT
+
     subject = st.text_input(
-        "Select / enter subject",
+        "Select / Enter Subject",
         placeholder="e.g. Political Science"
     )
 
+    # TOPIC
+
     topic = st.text_input(
-        "Enter chapter or topic",
+        "Enter Chapter or Topic",
         placeholder="e.g. Theory of Separation of Powers"
     )
 
+    # EXPLANATION LEVEL
+
     level = st.selectbox(
-        "Explanation level",
+        "Explanation Level",
         [
             "Beginner-friendly",
             "Intermediate",
@@ -189,14 +289,18 @@ elif page == "AI Notes Generator":
         ]
     )
 
+    # NOTES FORMAT
+
     note_style = st.selectbox(
-        "Notes format",
+        "Notes Format",
         [
             "Comprehensive revision notes",
             "Short revision notes",
             "Conceptual explanation"
         ]
     )
+
+    # GENERATE BUTTON
 
     generate = st.button(
         "Generate Notes",
@@ -205,15 +309,39 @@ elif page == "AI Notes Generator":
 
     if generate:
 
+        # CHECK INPUTS
+
         if not subject.strip() or not topic.strip():
-            st.warning("Please enter subject and topic.")
+
+            st.warning(
+                "Please enter both subject and topic."
+            )
+
+        elif not groq_api_key.strip():
+
+            st.warning(
+                "Please enter your Groq API key "
+                "in the left sidebar."
+            )
+
+        elif not groq_model.strip():
+
+            st.warning(
+                "Please enter your exact Groq Model ID "
+                "in the left sidebar."
+            )
 
         else:
-            try:
-                api_key = st.secrets["GROQ_API_KEY"]
-                model = st.secrets["GROQ_MODEL"]
 
-                client = Groq(api_key=api_key)
+            try:
+
+                # CONNECT TO GROQ
+
+                client = Groq(
+                    api_key=groq_api_key.strip()
+                )
+
+                # NOTES INSTRUCTIONS
 
                 prompt = f"""
 You are an experienced teacher for the
@@ -235,7 +363,7 @@ Instructions:
 5. Include comparisons and distinctions where relevant.
 6. Highlight important dates, names, terms and concepts.
 7. Include relevant Pakistan and Sindh context where appropriate.
-8. Focus on the CCE syllabus and competitive examination needs.
+8. Focus on competitive examination requirements.
 9. Avoid unnecessary information and repetition.
 10. Never invent facts, references, statistics or quotations.
 11. Clearly identify information that requires verification.
@@ -245,15 +373,21 @@ Make the notes useful for examination preparation
 and future revision.
 """
 
-                with st.spinner("Preparing your notes..."):
+                # GENERATE NOTES
+
+                with st.spinner(
+                    "AI is preparing your notes. Please wait..."
+                ):
 
                     response = client.chat.completions.create(
-                        model=model,
+
+                        model=groq_model.strip(),
+
                         messages=[
                             {
                                 "role": "system",
                                 "content": (
-                                    "You are a precise, structured "
+                                    "You are a precise and structured "
                                     "competitive examination tutor."
                                 )
                             },
@@ -262,49 +396,78 @@ and future revision.
                                 "content": prompt
                             }
                         ],
+
                         temperature=0.3,
+
                         max_tokens=3500
                     )
 
                     notes = response.choices[0].message.content
 
+                # SAVE GENERATED NOTES IN SESSION
+
                 st.session_state.generated_notes = notes
 
-                st.success("Your notes are ready!")
-
-            except KeyError:
-                st.error(
-                    "Groq configuration is missing. "
-                    "Please add GROQ_API_KEY and GROQ_MODEL "
-                    "in Streamlit Secrets."
+                st.success(
+                    "Your notes have been generated successfully!"
                 )
 
-           except Exception as e:
-    st.error("Groq API Error")
-    st.write("Error type:", type(e).__name__)
-    st.code(str(e))
+            # ERROR HANDLING
 
-    if "generated_notes" in st.session_state:
+            except Exception as e:
+
+                st.error("Unable to generate notes.")
+
+                st.write(
+                    "Error Type:",
+                    type(e).__name__
+                )
+
+                st.code(str(e))
+
+    # DISPLAY GENERATED NOTES
+
+    if st.session_state.generated_notes:
 
         st.divider()
-        st.subheader("Your Generated Notes")
 
-        st.markdown(st.session_state.generated_notes)
+        st.subheader("📖 Your Generated Notes")
+
+        st.markdown(
+            st.session_state.generated_notes
+        )
+
+        # DOWNLOAD NOTES
 
         st.download_button(
-            "Download Notes (.txt)",
+            "⬇️ Download Notes (.txt)",
+
             data=st.session_state.generated_notes,
+
             file_name="CCE_revision_notes.txt",
+
             mime="text/plain"
         )
 
-        if st.button("Clear generated notes"):
-            del st.session_state.generated_notes
+        # CLEAR NOTES
+
+        if st.button("Clear Generated Notes"):
+
+            st.session_state.generated_notes = ""
+
             st.rerun()
 
-# -----------------------------------
-# FOOTER
-# -----------------------------------
+
+# ==========================================
+# 6. FOOTER
+# ==========================================
+
 st.sidebar.divider()
-st.sidebar.caption("CCE Smart Tutor | Version 1.0")
-st.sidebar.caption("Study consistently. Avoid distractions.")
+
+st.sidebar.caption(
+    "CCE Smart Tutor | Version 1.1"
+)
+
+st.sidebar.caption(
+    "Study consistently. Avoid distractions."
+)
