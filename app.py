@@ -59,11 +59,15 @@ def ask_groq(system_prompt, user_prompt):
 
 def make_docx(text):
     doc = Document()
+
+    if not isinstance(text, str):
+        text = str(text) if text is not None else ""
+
     for line in text.splitlines():
         doc.add_paragraph(line)
-    buffer = io.BytesIO()
+
+    buffer = BytesIO()
     doc.save(buffer)
-    buffer.seek(0)
     return buffer.getvalue()
 
 def make_pdf(text):
