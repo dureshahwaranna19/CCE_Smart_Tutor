@@ -1,222 +1,312 @@
-import io
-from io import BytesIO
-from datetime import date
 
 import streamlit as st
+import json
 from groq import Groq
-from docx import Document
-from reportlab.lib.pagesizes import A4
-from reportlab.pdfgen import canvas
 
-st.set_page_config(page_title="CCE Smart Tutor 2026", page_icon="🎓", layout="wide")
-
-st.title("🎓 CCE Smart Tutor 2026")
-st.caption("Your study planner, AI teacher, notes maker and strict examiner.")
-
-with st.sidebar:
-    st.header("Configuration")
-    api_key = st.text_input("Groq API key", type="password", help="Paste your key here. It is used for this session and is not saved by this app.")
-    model = st.selectbox(
-        "Groq model",
-        ["llama-3.3-70b-versatile", "llama-3.1-8b-instant"],
-        index=0,
-    )
-    st.divider()
-    st.subheader("Your study details")
-    exam_stage = st.selectbox("Preparation stage", ["Written examination", "Screening test", "General preparation"])
-    daily_hours = st.number_input("CCE study hours per day", min_value=1, max_value=8, value=2)
-    job_schedule = st.text_input("Job hours", value="6:30 AM to 6:00 PM")
-    ai_course = st.text_input("Other fixed commitment", value="AI course: 8:00–9:00 PM")
-    optional_subjects = st.text_area("Your 3 optional subjects", placeholder="Enter your selected optional subjects")
-    language_paper = st.selectbox("Language paper", ["Sindhi", "Urdu"])
-
-def get_client():
-    if not api_key.strip():
-        st.warning("Enter your Groq API key in the sidebar to use AI features.")
-        return None
-    try:
-        return Groq(api_key=api_key.strip())
-    except Exception as exc:
-        st.error(f"Could not initialize Groq: {exc}")
-        return None
-
-def ask_groq(system_prompt, user_prompt):
-    client = get_client()
-    if client is None:
-        return None
-    try:
-        response = client.chat.completions.create(
-            model=model,
-            messages=[
-                {"role": "system", "content": system_prompt},
-                {"role": "user", "content": user_prompt},
-            ],
-            temperature=0.4,
-        )
-        return response.choices[0].message.content
-    except Exception as exc:
-        st.error(f"Groq API error: {exc}")
-        return None
-
-def make_docx(text):
-    doc = Document()
-
-    if not isinstance(text, str):
-        text = str(text) if text is not None else ""
-
-    for line in text.splitlines():
-        doc.add_paragraph(line)
-
-    buffer = BytesIO()
-    doc.save(buffer)
-    return buffer.getvalue()
-
-def make_pdf(text):
-    buffer = io.BytesIO()
-    pdf = canvas.Canvas(buffer, pagesize=A4)
-    width, height = A4
-    x, y = 48, height - 48
-    for line in text.splitlines():
-        # Basic wrapping keeps long generated lines inside the page.
-        words = line.split()
-        current = ""
-        for word in words:
-            test = f"{current} {word}".strip()
-            if pdf.stringWidth(test, "Helvetica", 10) > width - 96:
-                pdf.drawString(x, y, current)
-                y -= 14
-                current = word
-            else:
-                current = test
-        pdf.drawString(x, y, current)
-        y -= 14
-        if y < 48:
-            pdf.showPage()
-            y = height - 48
-    pdf.save()
-    buffer.seek(0)
-    return buffer.getvalue()
-
-tab_plan, tab_teach, tab_notes, tab_exam = st.tabs(
-    ["📅 Study planner", "👩‍🏫 AI teacher", "📝 Notes maker", "🎯 Evaluation"]
+# -----------------------------------
+# PAGE CONFIGURATION
+# -----------------------------------
+st.set_page_config(
+    page_title="CCE Smart Tutor",
+    page_icon="📚",
+    layout="wide"
 )
 
-with tab_plan:
-    st.subheader("Build a realistic study plan")
-    st.write("Your plan will account for your job, AI course and available CCE study hours.")
-    subjects = st.text_area(
-        "Subjects and topics you need to cover",
-        value=(
-            "Compulsory: English Essay; English Precis & Composition; Sindhi/Urdu; "
-            "Current Affairs & Pakistan Affairs; General Science & Ability; Islamic Studies.\n"
-            "Optional subjects: " + (optional_subjects or "Not entered yet")
-        ),
-        height=110,
+st.title("📚 CCE 2026 — Smart Tutor")
+st.caption("Your personal study planner and AI notes assistant")
+
+# -----------------------------------
+# FIXED COMMITMENTS
+# -----------------------------------
+st.sidebar.title("My Daily Commitments")
+st.sidebar.write("💼 Job: 6:30 AM – 6:00 PM")
+st.sidebar.write("🤖 AI Course:")
+st.sidebar.write("- Tuesday–Saturday: 8–9 PM")
+st.sidebar.write("- Sunday–Monday: 8–10 PM")
+st.sidebar.write("🌙 Sleep: 10:30 PM")
+
+# -----------------------------------
+# SESSION DATA
+# -----------------------------------
+if "plan" not in st.session_state:
+    st.session_state.plan = []
+
+# -----------------------------------
+# NAVIGATION
+# -----------------------------------
+page = st.sidebar.radio(
+    "Navigation",
+    ["Study Planner", "AI Notes Generator"]
+)
+
+# ===================================
+# MODULE 1: STUDY PLANNER
+# ===================================
+if page == "Study Planner":
+
+    st.header("📅 Weekly Study Planner")
+    st.write(
+        "Add your CCE subjects and topics. "
+        "Keep your tasks realistic around your job and AI course."
     )
-    start_date = st.date_input("Plan start date", value=date.today())
-    duration = st.selectbox("Plan length", ["7 days", "14 days", "30 days"])
-    priorities = st.text_area("Weak areas or urgent topics", placeholder="Example: essay structure, Pakistan economy, constitutional history")
-    if st.button("Generate my study plan", type="primary", key="plan"):
-        prompt = f"""
-Create a practical CCE study timetable for {duration}, starting {start_date}.
-Preparation stage: {exam_stage}
-Daily CCE study hours: {daily_hours}
-Job: {job_schedule}
-Other fixed commitment: {ai_course}
-Language paper: {language_paper}
-Optional subjects: {optional_subjects or 'Not supplied'}
-Subjects/topics: {subjects}
-Weak areas: {priorities or 'Not supplied'}
 
-Make a day-by-day table. Allocate time blocks and name a specific topic for each block.
-Include revision, answer writing, weekly review and realistic rest.
-Do not schedule study during the job or AI course. Do not invent official syllabus details;
-flag anything that needs checking against the current SPSC syllabus.
-"""
-        result = ask_groq("You are a disciplined CCE study planner. Be realistic, specific and concise.", prompt)
-        if result:
-            st.session_state["study_plan"] = result
-    if "study_plan" in st.session_state:
-        st.markdown(st.session_state["study_plan"])
-        st.download_button("Download plan (.txt)", st.session_state["study_plan"], "cce_study_plan.txt")
+    days = [
+        "Tuesday", "Wednesday", "Thursday",
+        "Friday", "Saturday", "Sunday", "Monday"
+    ]
 
-with tab_teach:
-    st.subheader("Learn one topic at a time")
-    subject = st.text_input("Subject", placeholder="e.g. Pakistan Affairs")
-    topic = st.text_input("Topic", placeholder="e.g. Objectives Resolution 1949")
-    level = st.selectbox("Explanation level", ["Beginner", "Intermediate", "Exam-ready"])
-    teaching_style = st.selectbox("Teaching style", ["Step-by-step lesson", "Concept map in text", "Question-led teaching"])
-    if st.button("Teach me this topic", type="primary", key="teach"):
-        prompt = f"""
-Teach this CCE topic: {topic}
-Subject: {subject}
-Student level: {level}
-Teaching style: {teaching_style}
-Explain definitions, background, causes, key arguments, examples, significance and exam relevance.
-Use clear headings. Distinguish established facts from interpretation.
-Finish with 5 short recall questions. Do not fabricate quotations, statistics or references.
-"""
-        result = ask_groq("You are a patient but rigorous CCE tutor. Teach for understanding, not memorisation alone.", prompt)
-        if result:
-            st.session_state["lesson"] = result
-    if "lesson" in st.session_state:
-        st.markdown(st.session_state["lesson"])
+    with st.form("add_task_form"):
 
-with tab_notes:
-    st.subheader("Create downloadable study notes")
-    notes_subject = st.text_input("Notes subject", placeholder="e.g. Current Affairs")
-    notes_topic = st.text_input("Notes topic", placeholder="e.g. Pakistan's water crisis")
-    note_length = st.selectbox("Notes depth", ["One-page revision notes", "Detailed exam notes", "Answer outline"])
-    if st.button("Prepare notes", type="primary", key="notes"):
-        prompt = f"""
-Prepare {note_length} for CCE.
-Subject: {notes_subject}
-Topic: {notes_topic}
-Use clear headings, definitions, key facts, arguments, examples, challenges, way forward,
-and a short revision summary where appropriate. Avoid unsupported statistics.
-Mark facts that require verification with [VERIFY].
-"""
-        result = ask_groq("You create accurate, structured, exam-oriented CCE notes.", prompt)
-        if result:
-            st.session_state["notes"] = result
-    if "notes" in st.session_state:
-        st.markdown(st.session_state["notes"])
-        st.download_button("Download Word notes", make_docx(st.session_state["notes"]), "cce_notes.docx")
-        st.download_button("Download PDF notes", make_pdf(st.session_state["notes"]), "cce_notes.pdf")
+        st.subheader("Add a study task")
 
-with tab_exam:
-    st.subheader("Answer evaluation — strict examiner")
-    exam_subject = st.text_input("Exam subject", placeholder="e.g. English Essay")
-    question = st.text_area("Question / prompt", placeholder="Paste the question you attempted.")
-    answer = st.text_area("Your answer", height=260, placeholder="Write or paste your answer here.")
-    marks = st.number_input("Maximum marks", min_value=5, max_value=100, value=20, step=5)
-    if st.button("Assess my answer brutally", type="primary", key="evaluate"):
-        if not question.strip() or not answer.strip():
-            st.warning("Enter both the question and your answer.")
+        day = st.selectbox("Day", days)
+
+        subject = st.text_input(
+            "Subject",
+            placeholder="e.g. English"
+        )
+
+        topic = st.text_input(
+            "Topic",
+            placeholder="e.g. Prepositions"
+        )
+
+        study_time = st.time_input(
+            "Starting time",
+            value=__import__("datetime").time(19, 0)
+        )
+
+        duration = st.selectbox(
+            "Study duration",
+            [15, 30, 45, 60, 90, 120],
+            format_func=lambda x: f"{x} minutes"
+        )
+
+        submitted = st.form_submit_button(
+            "Add to timetable"
+        )
+
+        if submitted:
+            if subject.strip() and topic.strip():
+                st.session_state.plan.append({
+                    "day": day,
+                    "subject": subject.strip(),
+                    "topic": topic.strip(),
+                    "time": study_time.strftime("%I:%M %p"),
+                    "duration": duration,
+                    "completed": False
+                })
+                st.success("Task added successfully!")
+            else:
+                st.warning("Please enter both subject and topic.")
+
+    st.divider()
+    st.subheader("Your Study Schedule")
+
+    if st.session_state.plan:
+
+        selected_day = st.selectbox(
+            "View schedule for",
+            ["All Days"] + days
+        )
+
+        for i, task in enumerate(st.session_state.plan):
+
+            if selected_day != "All Days" and task["day"] != selected_day:
+                continue
+
+            with st.container(border=True):
+
+                st.write(
+                    f"**{task['day']} | {task['time']}**"
+                )
+                st.write(f"**{task['subject']}**")
+                st.write(task["topic"])
+                st.caption(f"Duration: {task['duration']} minutes")
+
+                task["completed"] = st.checkbox(
+                    "Completed",
+                    value=task["completed"],
+                    key=f"task_{i}"
+                )
+
+        completed = sum(
+            1 for task in st.session_state.plan
+            if task["completed"]
+        )
+        total = len(st.session_state.plan)
+
+        st.progress(completed / total)
+        st.write(f"Completed: {completed}/{total} tasks")
+
+        plan_json = json.dumps(
+            st.session_state.plan,
+            indent=4
+        )
+
+        st.download_button(
+            "Download my study plan",
+            data=plan_json,
+            file_name="cce_study_plan.json",
+            mime="application/json"
+        )
+
+        if st.button("Clear all study tasks"):
+            st.session_state.plan = []
+            st.rerun()
+
+    else:
+        st.info("Your timetable is empty. Add your first study task above.")
+
+# ===================================
+# MODULE 2: AI NOTES GENERATOR
+# ===================================
+elif page == "AI Notes Generator":
+
+    st.header("📝 AI Notes Generator")
+
+    st.write(
+        "Generate concise, beginner-friendly, "
+        "CCE-oriented notes from your syllabus."
+    )
+
+    subject = st.text_input(
+        "Select / enter subject",
+        placeholder="e.g. Political Science"
+    )
+
+    topic = st.text_input(
+        "Enter chapter or topic",
+        placeholder="e.g. Theory of Separation of Powers"
+    )
+
+    level = st.selectbox(
+        "Explanation level",
+        [
+            "Beginner-friendly",
+            "Intermediate",
+            "Advanced competitive exam level"
+        ]
+    )
+
+    note_style = st.selectbox(
+        "Notes format",
+        [
+            "Comprehensive revision notes",
+            "Short revision notes",
+            "Conceptual explanation"
+        ]
+    )
+
+    generate = st.button(
+        "Generate Notes",
+        type="primary"
+    )
+
+    if generate:
+
+        if not subject.strip() or not topic.strip():
+            st.warning("Please enter subject and topic.")
+
         else:
-            prompt = f"""
-Act as a strict but fair CCE examiner.
-Subject: {exam_subject}
-Question: {question}
-Maximum marks: {marks}
-Candidate answer:
-{answer}
+            try:
+                api_key = st.secrets["GROQ_API_KEY"]
+                model = st.secrets["GROQ_MODEL"]
 
-Evaluate only what is actually written. Give:
-1. Estimated marks out of {marks}, with uncertainty explained.
-2. A marking breakdown with criteria.
-3. Major factual, conceptual, structural and language errors.
-4. Missing arguments and examples.
-5. Three highest-impact improvements.
-6. A stronger answer outline.
-7. One specific exercise for the next attempt.
-Be direct, evidence-based and constructive. Do not insult the candidate or pretend this is an official SPSC mark.
+                client = Groq(api_key=api_key)
+
+                prompt = f"""
+You are an experienced teacher for the
+Sindh Public Service Commission CCE examination.
+
+Prepare educational notes using the following details:
+
+Subject: {subject}
+Topic: {topic}
+Level: {level}
+Format: {note_style}
+
+Instructions:
+
+1. Explain concepts clearly and accurately.
+2. Assume the student is a beginner when appropriate.
+3. Organize notes with headings and subheadings.
+4. Include definitions, important facts and examples.
+5. Include comparisons and distinctions where relevant.
+6. Highlight important dates, names, terms and concepts.
+7. Include relevant Pakistan and Sindh context where appropriate.
+8. Focus on the CCE syllabus and competitive examination needs.
+9. Avoid unnecessary information and repetition.
+10. Never invent facts, references, statistics or quotations.
+11. Clearly identify information that requires verification.
+12. Do not generate MCQs.
+
+Make the notes useful for examination preparation
+and future revision.
 """
-            result = ask_groq("You are a demanding CCE examiner. Be candid, precise and fair; never flatter.", prompt)
-            if result:
-                st.session_state["assessment"] = result
-    if "assessment" in st.session_state:
-        st.markdown(st.session_state["assessment"])
 
-st.divider()
-st.caption("Study responsibly: verify syllabus requirements, dates, statistics and quotations against reliable primary sources. Your Groq API key is not written into this app's files.")
+                with st.spinner("Preparing your notes..."):
+
+                    response = client.chat.completions.create(
+                        model=model,
+                        messages=[
+                            {
+                                "role": "system",
+                                "content": (
+                                    "You are a precise, structured "
+                                    "competitive examination tutor."
+                                )
+                            },
+                            {
+                                "role": "user",
+                                "content": prompt
+                            }
+                        ],
+                        temperature=0.3,
+                        max_tokens=3500
+                    )
+
+                    notes = response.choices[0].message.content
+
+                st.session_state.generated_notes = notes
+
+                st.success("Your notes are ready!")
+
+            except KeyError:
+                st.error(
+                    "Groq configuration is missing. "
+                    "Please add GROQ_API_KEY and GROQ_MODEL "
+                    "in Streamlit Secrets."
+                )
+
+            except Exception as e:
+                st.error(
+                    "Unable to generate notes. "
+                    "Check your API configuration and model availability."
+                )
+                st.caption(f"Technical error: {str(e)}")
+
+    if "generated_notes" in st.session_state:
+
+        st.divider()
+        st.subheader("Your Generated Notes")
+
+        st.markdown(st.session_state.generated_notes)
+
+        st.download_button(
+            "Download Notes (.txt)",
+            data=st.session_state.generated_notes,
+            file_name="CCE_revision_notes.txt",
+            mime="text/plain"
+        )
+
+        if st.button("Clear generated notes"):
+            del st.session_state.generated_notes
+            st.rerun()
+
+# -----------------------------------
+# FOOTER
+# -----------------------------------
+st.sidebar.divider()
+st.sidebar.caption("CCE Smart Tutor | Version 1.0")
+st.sidebar.caption("Study consistently. Avoid distractions.")
