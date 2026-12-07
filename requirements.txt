@@ -1,4 +1,4 @@
-streamlit==1.52.2
+streamlit
 groq
 python-docx
 reportlab
