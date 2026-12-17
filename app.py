@@ -1,739 +1,616 @@
 
-import streamlit as st
-from datetime import time
-from groq import Groq
-import uuid
-import io
-import re
+import os
+from datetime import date
 
-# ==========================================
-# 1. PAGE CONFIGURATION
-# ==========================================
+import streamlit as st
+from groq import Groq
+from supabase import create_client
+
+
+# =====================================================
+# PAGE CONFIGURATION
+# =====================================================
 
 st.set_page_config(
     page_title="CCE Smart Tutor",
-    page_icon="📚",
+    page_icon="🎓",
     layout="wide"
 )
 
-st.title("📚 CCE 2026 — Smart Tutor")
-st.caption("Your personal study planner and AI notes assistant")
+st.title("🎓 CCE Smart Tutor")
+st.caption("Your AI-powered learning companion")
 
 
-# ==========================================
-# 2. SESSION DATA
-# ==========================================
+# =====================================================
+# CONFIGURATION AND SECRETS
+# =====================================================
 
-if "plan" not in st.session_state:
-    st.session_state.plan = []
-
-if "generated_notes" not in st.session_state:
-    st.session_state.generated_notes = ""
-
-if "notes_subject" not in st.session_state:
-    st.session_state.notes_subject = ""
-
-if "notes_topic" not in st.session_state:
-    st.session_state.notes_topic = ""
+def get_secret(name, default=None):
+    try:
+        return st.secrets[name]
+    except Exception:
+        return os.getenv(name, default)
 
 
-# ==========================================
-# 3. SIDEBAR: GROQ CONFIGURATION
-# ==========================================
+SUPABASE_URL = get_secret("SUPABASE_URL")
+SUPABASE_ANON_KEY = get_secret("SUPABASE_ANON_KEY")
+GROQ_API_KEY = get_secret("GROQ_API_KEY")
 
-st.sidebar.title("⚙️ AI Configuration")
-
-groq_api_key = st.sidebar.text_input(
-    "Enter Groq API Key",
-    type="password",
-    placeholder="gsk_...",
-    help="Enter your personal Groq API key."
+GROQ_MODEL = get_secret(
+    "GROQ_MODEL",
+    "openai/gpt-oss-120b"
 )
 
-# Current production model options
-model_options = {
-    "GPT OSS 120B (Recommended)": "openai/gpt-oss-120b",
-    "GPT OSS 20B (Alternative)": "openai/gpt-oss-20b"
-}
-
-selected_model = st.sidebar.selectbox(
-    "Choose Groq Model",
-    list(model_options.keys())
+DAILY_AI_LIMIT = int(
+    get_secret("DAILY_AI_LIMIT", 10)
 )
 
-groq_model = model_options[selected_model]
-
-st.sidebar.caption(f"Model ID: {groq_model}")
-
-st.sidebar.caption(
-    "Your API key is used during the active session "
-    "and is not written into your source code."
+MAX_OUTPUT_TOKENS = int(
+    get_secret("MAX_OUTPUT_TOKENS", 1200)
 )
 
-st.sidebar.divider()
 
-
-# ==========================================
-# 4. FIXED DAILY COMMITMENTS
-# ==========================================
-
-st.sidebar.title("📅 My Daily Commitments")
-
-st.sidebar.write("💼 Job: 6:30 AM – 6:00 PM")
-st.sidebar.write("🤖 AI Course:")
-st.sidebar.write("- Tuesday–Saturday: 8–9 PM")
-st.sidebar.write("- Sunday–Monday: 8–10 PM")
-st.sidebar.write("🌙 Sleep: 10:30 PM")
-
-st.sidebar.divider()
-
-
-# ==========================================
-# 5. NAVIGATION
-# ==========================================
-
-page = st.sidebar.radio(
-    "Navigation",
-    [
-        "Study Planner",
-        "AI Notes Generator"
-    ]
-)
-
-days = [
-    "Tuesday",
-    "Wednesday",
-    "Thursday",
-    "Friday",
-    "Saturday",
-    "Sunday",
-    "Monday"
-]
-
-
-# ==========================================
-# 6. PDF GENERATION FUNCTION
-# ==========================================
-
-def create_timetable_pdf(plan):
-
-    from reportlab.lib import colors
-    from reportlab.lib.pagesizes import A4, landscape
-    from reportlab.lib.styles import getSampleStyleSheet, ParagraphStyle
-    from reportlab.lib.enums import TA_CENTER
-    from reportlab.lib.units import mm
-    from reportlab.platypus import (
-        SimpleDocTemplate,
-        Paragraph,
-        Spacer,
-        Table,
-        TableStyle
+if not SUPABASE_URL or not SUPABASE_ANON_KEY or not GROQ_API_KEY:
+    st.error(
+        "Application configuration is incomplete. "
+        "Please configure Supabase and Groq secrets."
     )
-    from xml.sax.saxutils import escape
+    st.stop()
 
-    buffer = io.BytesIO()
 
-    document = SimpleDocTemplate(
-        buffer,
-        pagesize=landscape(A4),
-        rightMargin=12 * mm,
-        leftMargin=12 * mm,
-        topMargin=12 * mm,
-        bottomMargin=12 * mm
+# =====================================================
+# CLIENTS
+# =====================================================
+
+@st.cache_resource
+def get_groq_client():
+    return Groq(
+        api_key=GROQ_API_KEY,
+        timeout=45.0,
+        max_retries=2
     )
 
-    styles = getSampleStyleSheet()
 
-    title_style = ParagraphStyle(
-        "TimetableTitle",
-        parent=styles["Title"],
-        alignment=TA_CENTER,
-        fontSize=18,
-        spaceAfter=12
+def get_supabase_client():
+    client = create_client(
+        SUPABASE_URL,
+        SUPABASE_ANON_KEY
     )
 
-    cell_style = ParagraphStyle(
-        "CellStyle",
-        parent=styles["BodyText"],
-        fontSize=9,
-        leading=12
-    )
+    access_token = st.session_state.get("access_token")
+    refresh_token = st.session_state.get("refresh_token")
 
-    story = []
-
-    story.append(
-        Paragraph("CCE 2026 — Weekly Study Timetable", title_style)
-    )
-
-    story.append(
-        Paragraph(
-            "Personal study schedule",
-            styles["Normal"]
-        )
-    )
-
-    story.append(Spacer(1, 15))
-
-    table_data = [[
-        "Day",
-        "Starting Time",
-        "Subject",
-        "Topic",
-        "Duration",
-        "Status"
-    ]]
-
-    for day in days:
-
-        day_tasks = [
-            task for task in plan
-            if task["day"] == day
-        ]
-
-        day_tasks.sort(
-            key=lambda task: task["time"]
+    if access_token and refresh_token:
+        client.auth.set_session(
+            access_token,
+            refresh_token
         )
 
-        for task in day_tasks:
+    return client
 
-            status = (
-                "Completed"
-                if task.get("completed", False)
-                else "Pending"
-            )
 
-            table_data.append([
-                Paragraph(escape(task["day"]), cell_style),
-                Paragraph(escape(task["time"]), cell_style),
-                Paragraph(escape(task["subject"]), cell_style),
-                Paragraph(escape(task["topic"]), cell_style),
-                Paragraph(
-                    f'{task["duration"]} minutes',
-                    cell_style
-                ),
-                Paragraph(status, cell_style)
-            ])
+# =====================================================
+# SESSION MANAGEMENT
+# =====================================================
 
-    timetable = Table(
-        table_data,
-        colWidths=[
-            27 * mm,
-            27 * mm,
-            35 * mm,
-            85 * mm,
-            28 * mm,
-            27 * mm
-        ],
-        repeatRows=1
+def save_login_session(session, user):
+    st.session_state.access_token = session.access_token
+    st.session_state.refresh_token = session.refresh_token
+    st.session_state.user_id = user.id
+    st.session_state.email = user.email
+
+
+def logout():
+    for key in [
+        "access_token",
+        "refresh_token",
+        "user_id",
+        "email"
+    ]:
+        st.session_state.pop(key, None)
+
+
+# =====================================================
+# AUTHENTICATION
+# =====================================================
+
+def authentication_screen():
+
+    st.subheader("Student Account")
+
+    mode = st.radio(
+        "Select an option",
+        ["Login", "Create Account"],
+        horizontal=True
     )
 
-    timetable.setStyle(
-        TableStyle([
-            ("BACKGROUND", (0, 0), (-1, 0), colors.HexColor("#243B55")),
-            ("TEXTCOLOR", (0, 0), (-1, 0), colors.white),
-            ("GRID", (0, 0), (-1, -1), 0.5, colors.grey),
-            ("VALIGN", (0, 0), (-1, -1), "MIDDLE"),
-            ("PADDING", (0, 0), (-1, -1), 7),
-            ("ROWBACKGROUNDS", (0, 1), (-1, -1),
-             [colors.white, colors.HexColor("#F0F4F8")])
-        ])
+    email = st.text_input("Email Address")
+
+    password = st.text_input(
+        "Password",
+        type="password"
     )
 
-    story.append(timetable)
+    client = get_supabase_client()
 
-    document.build(story)
+    if mode == "Create Account":
 
-    buffer.seek(0)
+        if st.button("Create Account", type="primary"):
 
-    return buffer.getvalue()
+            if not email or not password:
+                st.warning("Enter your email and password.")
+                return
 
+            if len(password) < 8:
+                st.warning("Password must contain at least 8 characters.")
+                return
 
-# ==========================================
-# MODULE 1: STUDY PLANNER
-# ==========================================
-
-if page == "Study Planner":
-
-    st.header("📅 Weekly Study Planner")
-
-    st.write(
-        "Add your CCE subjects and topics. "
-        "Your timetable will appear directly on this screen."
-    )
-
-    # --------------------------------------
-    # ADD STUDY TASK
-    # --------------------------------------
-
-    with st.form("add_task_form"):
-
-        st.subheader("➕ Add a Study Task")
-
-        day = st.selectbox(
-            "Day",
-            days
-        )
-
-        subject = st.text_input(
-            "Subject",
-            placeholder="e.g. Political Science"
-        )
-
-        topic = st.text_input(
-            "Topic",
-            placeholder="e.g. Theory of Separation of Powers"
-        )
-
-        study_time = st.time_input(
-            "Starting Time",
-            value=time(19, 0)
-        )
-
-        duration = st.selectbox(
-            "Study Duration",
-            [15, 30, 45, 60, 90, 120],
-            format_func=lambda x: f"{x} minutes"
-        )
-
-        submitted = st.form_submit_button(
-            "Add to Timetable",
-            type="primary"
-        )
-
-        if submitted:
-
-            if subject.strip() and topic.strip():
-
-                st.session_state.plan.append({
-                    "id": str(uuid.uuid4()),
-                    "day": day,
-                    "subject": subject.strip(),
-                    "topic": topic.strip(),
-                    "time": study_time.strftime("%I:%M %p"),
-                    "duration": duration,
-                    "completed": False
+            try:
+                response = client.auth.sign_up({
+                    "email": email,
+                    "password": password
                 })
 
-                st.success("Study task added successfully!")
+                if response.session and response.user:
+                    save_login_session(
+                        response.session,
+                        response.user
+                    )
+                    st.success("Account created successfully!")
+                    st.rerun()
 
-            else:
-
-                st.warning(
-                    "Please enter both subject and topic."
-                )
-
-    st.divider()
-
-    # --------------------------------------
-    # DISPLAY TIMETABLE ON SCREEN
-    # --------------------------------------
-
-    st.subheader("📖 Your Weekly Timetable")
-
-    if st.session_state.plan:
-
-        selected_day = st.selectbox(
-            "Filter Timetable",
-            ["All Days"] + days
-        )
-
-        total = len(st.session_state.plan)
-
-        completed = sum(
-            1 for task in st.session_state.plan
-            if task.get("completed", False)
-        )
-
-        st.subheader("📊 Study Progress")
-
-        progress = completed / total if total else 0
-
-        st.progress(progress)
-
-        st.write(
-            f"Completed: {completed} out of {total} tasks"
-        )
-
-        st.divider()
-
-        # Show days in weekly order
-
-        for current_day in days:
-
-            if (
-                selected_day != "All Days"
-                and selected_day != current_day
-            ):
-                continue
-
-            day_tasks = [
-                (i, task)
-                for i, task in enumerate(st.session_state.plan)
-                if task["day"] == current_day
-            ]
-
-            day_tasks.sort(
-                key=lambda item: item[1]["time"]
-            )
-
-            if not day_tasks:
-                continue
-
-            st.markdown(f"### 📅 {current_day}")
-
-            for i, task in day_tasks:
-
-                with st.container(border=True):
-
-                    st.write(f"**{task['time']}**")
-
-                    st.write(f"**{task['subject']}**")
-
-                    st.write(task["topic"])
-
-                    st.caption(
-                        f"Duration: {task['duration']} minutes"
+                else:
+                    st.success(
+                        "Account created. Check your email "
+                        "to confirm your account, then log in."
                     )
 
-                    task_key = task.get(
-                        "id",
-                        f"old_task_{i}"
-                    )
-
-                    task["completed"] = st.checkbox(
-                        "Completed",
-                        value=task.get("completed", False),
-                        key=f"completed_{task_key}"
-                    )
-
-                    if st.button(
-                        "🗑️ Delete Task",
-                        key=f"delete_{task_key}"
-                    ):
-
-                        st.session_state.plan.pop(i)
-
-                        st.rerun()
-
-        # ----------------------------------
-        # OPTIONAL PDF DOWNLOAD
-        # ----------------------------------
-
-        st.divider()
-
-        st.subheader("⬇️ Download Your Timetable")
-
-        try:
-
-            pdf_data = create_timetable_pdf(
-                st.session_state.plan
-            )
-
-            st.download_button(
-                label="Download Timetable as PDF",
-                data=pdf_data,
-                file_name="CCE_Weekly_Timetable.pdf",
-                mime="application/pdf",
-                use_container_width=True
-            )
-
-        except ImportError:
-
-            st.warning(
-                "PDF library is missing. "
-                "Add reportlab to requirements.txt."
-            )
-
-        except Exception as e:
-
-            st.error("Unable to prepare the PDF.")
-
-            st.code(str(e))
-
-        # ----------------------------------
-        # CLEAR ALL TASKS
-        # ----------------------------------
-
-        if st.button(
-            "Clear All Study Tasks",
-            type="secondary"
-        ):
-
-            st.session_state.plan = []
-
-            st.rerun()
+            except Exception as e:
+                st.error(f"Registration failed: {e}")
 
     else:
 
-        st.info(
-            "Your timetable is empty. "
-            "Add your first study task above."
-        )
+        if st.button("Login", type="primary"):
+
+            try:
+                response = client.auth.sign_in_with_password({
+                    "email": email,
+                    "password": password
+                })
+
+                save_login_session(
+                    response.session,
+                    response.user
+                )
+
+                st.success("Login successful!")
+                st.rerun()
+
+            except Exception as e:
+                st.error(f"Login failed: {e}")
 
 
-# ==========================================
-# MODULE 2: AI NOTES GENERATOR
-# ==========================================
+if "user_id" not in st.session_state:
+    authentication_screen()
+    st.stop()
 
-elif page == "AI Notes Generator":
 
-    st.header("📝 AI Notes Generator")
+# =====================================================
+# VERIFY AUTHENTICATED SESSION
+# =====================================================
+
+try:
+    supabase = get_supabase_client()
+
+    current_user = supabase.auth.get_user()
+
+    if not current_user.user:
+        logout()
+        st.rerun()
+
+except Exception:
+    logout()
+    st.warning("Your session has expired. Please log in again.")
+    st.rerun()
+
+
+# =====================================================
+# SIDEBAR
+# =====================================================
+
+with st.sidebar:
+
+    st.title("Student Dashboard")
 
     st.write(
-        "Generate structured, beginner-friendly "
-        "and CCE-oriented notes from your syllabus."
+        f"Logged in as: {st.session_state.email}"
     )
 
-    # --------------------------------------
-    # INPUTS
-    # --------------------------------------
-
-    subject = st.text_input(
-        "Select / Enter Subject",
-        placeholder="e.g. Political Science"
+    st.caption(
+        f"Daily AI allowance: {DAILY_AI_LIMIT} requests"
     )
 
-    topic = st.text_input(
-        "Enter Chapter or Topic",
-        placeholder="e.g. Theory of Separation of Powers"
+    if st.button("Logout"):
+        try:
+            supabase.auth.sign_out()
+        except Exception:
+            pass
+
+        logout()
+        st.rerun()
+
+
+# =====================================================
+# AI USAGE CONTROL
+# =====================================================
+
+def reserve_ai_request():
+
+    result = supabase.rpc(
+        "reserve_daily_ai_request",
+        {
+            "p_daily_limit": DAILY_AI_LIMIT
+        }
+    ).execute()
+
+    data = result.data
+
+    if isinstance(data, list):
+        data = data[0] if data else None
+
+    return str(data) if data else None
+
+
+def finish_ai_request(event_id, succeeded):
+
+    supabase.rpc(
+        "finish_daily_ai_request",
+        {
+            "p_event_id": event_id,
+            "p_succeeded": succeeded,
+            "p_model": GROQ_MODEL
+        }
+    ).execute()
+
+
+# =====================================================
+# GROQ AI GENERATION
+# =====================================================
+
+def generate_ai(prompt, system_prompt):
+
+    event_id = reserve_ai_request()
+
+    if not event_id:
+        raise RuntimeError(
+            "You have reached your daily AI limit. "
+            "Please try again tomorrow."
+        )
+
+    try:
+
+        response = get_groq_client().chat.completions.create(
+
+            model=GROQ_MODEL,
+
+            messages=[
+                {
+                    "role": "system",
+                    "content": system_prompt
+                },
+                {
+                    "role": "user",
+                    "content": prompt
+                }
+            ],
+
+            temperature=0.4,
+
+            max_tokens=MAX_OUTPUT_TOKENS
+        )
+
+        answer = response.choices[0].message.content or ""
+
+        finish_ai_request(event_id, True)
+
+        return answer
+
+    except Exception:
+
+        try:
+            finish_ai_request(event_id, False)
+        except Exception:
+            pass
+
+        raise
+
+
+# =====================================================
+# DATABASE OPERATIONS
+# =====================================================
+
+def save_record(table, data):
+
+    return (
+        supabase
+        .table(table)
+        .insert(data)
+        .execute()
     )
 
-    level = st.selectbox(
-        "Explanation Level",
-        [
-            "Beginner-friendly",
-            "Intermediate",
-            "Advanced competitive exam level"
-        ]
+
+def load_records(table):
+
+    return (
+        supabase
+        .table(table)
+        .select("*")
+        .order("created_at", desc=True)
+        .limit(50)
+        .execute()
+        .data
     )
 
-    note_style = st.selectbox(
-        "Notes Format",
-        [
-            "Comprehensive revision notes",
-            "Short revision notes",
-            "Conceptual explanation"
-        ]
-    )
 
-    # --------------------------------------
-    # GENERATE NOTES
-    # --------------------------------------
+# =====================================================
+# MAIN APPLICATION
+# =====================================================
 
-    if st.button(
-        "✨ Generate Notes",
-        type="primary",
-        use_container_width=True
-    ):
+planner_tab, notes_tab, history_tab = st.tabs([
 
-        if not subject.strip() or not topic.strip():
+    "📅 Study Planner",
+
+    "📝 AI Notes Generator",
+
+    "📚 Saved Work"
+
+])
+
+
+# =====================================================
+# STUDY PLANNER
+# =====================================================
+
+with planner_tab:
+
+    st.header("Study Planner")
+
+    with st.form("planner_form"):
+
+        subject = st.text_input("Subject")
+
+        task = st.text_input(
+            "What do you need to study?"
+        )
+
+        due_date = st.date_input(
+            "Target Date",
+            value=date.today()
+        )
+
+        priority = st.selectbox(
+            "Priority",
+            ["Normal", "High", "Urgent"]
+        )
+
+        submitted = st.form_submit_button(
+            "Save Study Task"
+        )
+
+    if submitted:
+
+        if not subject.strip() or not task.strip():
 
             st.warning(
-                "Please enter both subject and topic."
-            )
-
-        elif not groq_api_key.strip():
-
-            st.warning(
-                "Please enter your Groq API key "
-                "in the sidebar."
+                "Please enter both subject and task."
             )
 
         else:
 
-            prompt = f"""
-You are an experienced teacher for the
-Sindh Public Service Commission CCE examination.
-
-Prepare educational notes using these details:
-
-Subject: {subject}
-Topic: {topic}
-Explanation Level: {level}
-Notes Format: {note_style}
-
-INSTRUCTIONS:
-
-1. Explain concepts clearly and accurately.
-2. Assume the student is a beginner when appropriate.
-3. Organize notes with headings and subheadings.
-4. Include definitions, important facts and examples.
-5. Include comparisons and distinctions where relevant.
-6. Highlight important dates, names, terms and concepts.
-7. Include relevant Pakistan and Sindh context where appropriate.
-8. Focus on competitive examination requirements.
-9. Avoid unnecessary information and repetition.
-10. Never invent facts, references, statistics or quotations.
-11. Clearly identify information that requires verification.
-12. Do not generate MCQs.
-13. Use clear formatting suitable for future revision.
-
-Make the notes useful for examination preparation.
-"""
-
             try:
 
-                with st.spinner(
-                    "📚 AI is preparing your notes. Please wait..."
-                ):
-
-                    client = Groq(
-                        api_key=groq_api_key.strip(),
-                        timeout=120.0,
-                        max_retries=2
-                    )
-
-                    response = client.chat.completions.create(
-
-                        model=groq_model,
-
-                        messages=[
-                            {
-                                "role": "system",
-                                "content": (
-                                    "You are a precise, knowledgeable "
-                                    "and structured competitive "
-                                    "examination tutor. "
-                                    "Provide accurate and useful notes."
-                                )
-                            },
-                            {
-                                "role": "user",
-                                "content": prompt
-                            }
-                        ],
-
-                        max_completion_tokens=5000
-                    )
-
-                    notes = response.choices[0].message.content
-
-                    if not notes or not notes.strip():
-
-                        raise ValueError(
-                            "The AI returned an empty response. "
-                            "Please try again."
-                        )
-
-                    # Save only after successful generation
-
-                    st.session_state.generated_notes = notes
-
-                    st.session_state.notes_subject = subject
-
-                    st.session_state.notes_topic = topic
-
-                st.success(
-                    "Your notes have been generated successfully!"
+                save_record(
+                    "planner_tasks",
+                    {
+                        "user_id": st.session_state.user_id,
+                        "subject": subject.strip(),
+                        "task": task.strip(),
+                        "due_date": due_date.isoformat(),
+                        "priority": priority,
+                        "completed": False
+                    }
                 )
+
+                st.success("Study task saved!")
+                st.rerun()
 
             except Exception as e:
 
-                st.error("Unable to generate notes.")
+                st.error(f"Could not save task: {e}")
 
-                error_message = str(e)
 
-                if "model_not_found" in error_message.lower():
+    st.subheader("Your Study Tasks")
 
-                    st.warning(
-                        "The selected model is unavailable "
-                        "for your API key. Try the alternative model."
+    try:
+
+        tasks = load_records("planner_tasks")
+
+        if not tasks:
+            st.info("No study tasks yet.")
+
+        for item in tasks:
+
+            st.write(
+                f"**{item['subject']}** — {item['task']}"
+            )
+
+            st.caption(
+                f"Due: {item.get('due_date')} | "
+                f"Priority: {item.get('priority')}"
+            )
+
+            st.divider()
+
+    except Exception as e:
+
+        st.error(f"Could not load tasks: {e}")
+
+
+# =====================================================
+# AI NOTES GENERATOR
+# =====================================================
+
+with notes_tab:
+
+    st.header("AI Notes Generator")
+
+    topic = st.text_input(
+        "Enter a topic",
+        placeholder="e.g. Photosynthesis"
+    )
+
+    level = st.selectbox(
+        "Learning Level",
+        [
+            "Middle School",
+            "High School",
+            "College",
+            "General"
+        ]
+    )
+
+    detail = st.selectbox(
+        "Note Detail",
+        [
+            "Concise",
+            "Balanced",
+            "Detailed"
+        ],
+        index=1
+    )
+
+    instructions = st.text_area(
+        "Additional Instructions"
+    )
+
+    if st.button("Generate Notes", type="primary"):
+
+        if not topic.strip():
+
+            st.warning("Please enter a topic.")
+
+        else:
+
+            prompt = f"""
+            Create {detail.lower()} study notes about:
+
+            {topic}
+
+            Learning level: {level}
+
+            Additional instructions:
+            {instructions or 'None'}
+
+            Include:
+            1. Introduction
+            2. Important concepts
+            3. Definitions
+            4. Examples
+            5. Key points
+            6. Five revision questions
+
+            Explain concepts accurately and clearly.
+            """
+
+            with st.spinner("Generating notes..."):
+
+                try:
+
+                    result = generate_ai(
+                        prompt,
+                        """
+                        You are an experienced educational tutor.
+                        Teach clearly, accurately and patiently.
+                        Do not invent facts. Explain uncertainty.
+                        """
                     )
 
-                elif "authentication" in error_message.lower() or "401" in error_message:
+                    st.session_state.latest_notes = result
+                    st.session_state.latest_topic = topic
 
-                    st.warning(
-                        "Your Groq API key appears invalid. "
-                        "Please check your key."
-                    )
+                    st.success("Notes generated!")
 
-                elif "rate_limit" in error_message.lower() or "429" in error_message:
+                except Exception as e:
 
-                    st.warning(
-                        "Groq rate limit reached. "
-                        "Please wait and try again."
-                    )
+                    st.error(f"AI generation failed: {e}")
 
-                elif "timeout" in error_message.lower():
 
-                    st.warning(
-                        "The request took too long. "
-                        "Please try again."
-                    )
-
-                else:
-
-                    st.warning(
-                        "Please check your API key, model access "
-                        "and Groq service availability."
-                    )
-
-                with st.expander("Technical error details"):
-
-                    st.code(
-                        f"{type(e).__name__}: {error_message}"
-                    )
-
-    # --------------------------------------
-    # DISPLAY GENERATED NOTES
-    # --------------------------------------
-
-    if st.session_state.generated_notes:
-
-        st.divider()
-
-        st.subheader("📖 Your Generated Notes")
-
-        st.caption(
-            f"Subject: {st.session_state.notes_subject} | "
-            f"Topic: {st.session_state.notes_topic}"
-        )
+    if st.session_state.get("latest_notes"):
 
         st.markdown(
-            st.session_state.generated_notes
+            st.session_state.latest_notes
         )
 
-        # ----------------------------------
-        # DOWNLOAD NOTES
-        # ----------------------------------
+        if st.button("Save Notes"):
 
-        st.download_button(
-            "⬇️ Download Notes (.txt)",
+            try:
 
-            data=st.session_state.generated_notes,
+                save_record(
+                    "generated_notes",
+                    {
+                        "user_id": st.session_state.user_id,
+                        "topic": st.session_state.latest_topic,
+                        "content": st.session_state.latest_notes
+                    }
+                )
 
-            file_name="CCE_revision_notes.txt",
+                st.success("Notes saved successfully!")
 
-            mime="text/plain",
+            except Exception as e:
 
-            use_container_width=True
-        )
-
-        # ----------------------------------
-        # CLEAR NOTES
-        # ----------------------------------
-
-        if st.button("Clear Generated Notes"):
-
-            st.session_state.generated_notes = ""
-
-            st.session_state.notes_subject = ""
-
-            st.session_state.notes_topic = ""
-
-            st.rerun()
+                st.error(f"Could not save notes: {e}")
 
 
-# ==========================================
-# 7. FOOTER
-# ==========================================
+# =====================================================
+# SAVED NOTES
+# =====================================================
 
-st.sidebar.divider()
+with history_tab:
 
-st.sidebar.caption(
-    "CCE Smart Tutor | Version 1.2"
-)
+    st.header("My Saved Notes")
 
-st.sidebar.caption(
-    "Study consistently. Avoid distractions."
+    try:
+
+        notes = load_records("generated_notes")
+
+        if not notes:
+            st.info("You have not saved any notes yet.")
+
+        for note in notes:
+
+            with st.expander(
+                note.get("topic", "Saved Notes")
+            ):
+
+                st.markdown(
+                    note.get("content", "")
+                )
+
+                st.caption(
+                    f"Saved: {note.get('created_at', '')}"
+                )
+
+    except Exception as e:
+
+        st.error(f"Could not load saved notes: {e}")
+
+
+# =====================================================
+# FOOTER
+# =====================================================
+
+st.divider()
+
+st.caption(
+    "CCE Smart Tutor | Learn, Practise and Improve"
 )
